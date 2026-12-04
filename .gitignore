@@ -1,0 +1,44 @@
+# ============ 绝对不能提交的 ============
+
+# 数据（含学习通 cookie 和账号信息）
+data/
+!data/.keep
+
+# 日志
+logs/
+!logs/.keep
+
+# 环境配置（含 SECRET_KEY 和口令）
+.env
+
+# 隧道证书（含私钥，泄露等于隧道被接管）
+*.pem
+*cert*.json
+*credentials*.json
+
+
+# ============ 开发产物 ============
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+venv/
+.venv/
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+.vite/
+
+
+# ============ 系统 / 编辑器 ============
+
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.log

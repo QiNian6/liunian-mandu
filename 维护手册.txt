@@ -1,0 +1,1358 @@
+================================================================
+                流年漫渡  维护手册
+                  （技术版）
+================================================================
+
+读者：要维护、改代码、排查故障的人（或 AI）
+如果你只是想用，看「使用说明.txt」
+如果你想从零搭起来，看「从零开始搭建教程.txt」
+
+
+================================================================
+第一章  这是什么
+================================================================
+
+一个寝室共用的学习通自动签到网站。
+
+  用户打开网页 → 输入口令 → 绑定学习通账号
+  → 谁在教室谁就能一键帮所有人签到
+
+技术形态：
+  Windows 家用电脑 + Python 后端 + React 前端
+  + Cloudflare Tunnel 暴露到公网
+
+
+================================================================
+第二章  整体架构
+================================================================
+
+  ┌────────────────────────────────────────────┐
+  │  互联网                                     │
+  │    https://你的域名                         │
+  └─────────────────┬──────────────────────────┘
+                    │ HTTPS
+                    ▼
+  ┌────────────────────────────────────────────┐
+  │  Cloudflare 边缘网络（免费）                │
+  │    DNS + 自动 HTTPS 证书 + 反向代理         │
+  └─────────────────┬──────────────────────────┘
+                    │ Cloudflare Tunnel（出站长连接）
+                    ▼
+  ┌────────────────────────────────────────────┐
+  │  用户 Windows 电脑                          │
+  │                                             │
+  │  cloudflared.exe ──→ localhost:5000        │
+  │  （隧道客户端）      （FastAPI 签到网站）   │
+  └────────────────────────────────────────────┘
+
+
+关键理解：
+
+  1. 隧道是「电脑主动往外连」，不是「外面连进来」
+     → 所以家里没有公网 IP 也能用
+     → 不需要路由器端口映射
+
+  2. Cloudflare 负责签 HTTPS 证书
+     → 不用自己搞证书
+     → 手机浏览器调摄像头需要 HTTPS（二维码/定位）
+       所以这一步是必须的
+
+  3. 网站跑在 5000 端口，隧道把它映射出去
+
+
+================================================================
+第三章  环境要求
+================================================================
+
+
+【操作系统】
+
+  Windows 10 / 11（x64）
+  必须能长期开机
+
+
+【Python】
+
+  版本：3.11 或更高
+  路径：不能有空格、不能有中文
+        推荐 C:\Python311 或 D:\Python312
+
+  ★ 安装时必须勾选 "Add python.exe to PATH"
+  ★ 不要用 Microsoft Store 版
+
+  验证：
+        python --version
+    应输出 Python 3.11.x 或更高
+
+
+【Node.js】（仅改前端需要）
+
+  版本：18 或更高
+  验证：
+        node -v
+        npm -v
+
+
+【Python 依赖包】
+
+  安装脚本会自动装，也可以手动：
+
+        pip install fastapi "uvicorn[standard]" httpx ^
+                    cryptography python-multipart pycryptodome
+
+  各包作用：
+        fastapi            Web 框架
+        uvicorn            ASGI 服务器
+        httpx              异步 HTTP 客户端（调学习通）
+        cryptography       Fernet 对称加密（存密码）
+        python-multipart   文件上传支持
+        pycryptodome       AES 加密（学习通登录用）
+
+
+【外部账号】
+
+  Cloudflare 账号（免费）
+  ★ 必须用 Gmail 或 GitHub 注册 ★
+    QQ 邮箱的验证邮件链接是坏的
+
+  域名（年费 10-50 元）
+  需要实名认证
+
+
+【网络】
+
+  必须家庭宽带 / 手机热点
+  ★ 不能用云服务器 ★
+    学习通封禁机房 IP，会返回 403
+
+
+================================================================
+第四章  文件结构
+================================================================
+
+  流年漫渡\
+  │
+  ├── 安装.bat                  一键安装（管理员运行）
+  ├── 卸载.bat                  一键卸载
+  ├── 使用说明.txt              普通用户文档
+  ├── 从零开始搭建教程.txt      保姆级搭建教程
+  ├── 维护手册.txt              本文件
+  ├── 文档目录.txt              文档导航
+  │
+  ├── app\                      ★ 后端运行代码
+  │   ├── main.py                 所有 API 路由（约 30 个接口）
+  │   ├── chaoxing.py             学习通接口封装（核心文件）
+  │   ├── db.py                   SQLite 数据层
+  │   ├── auth.py                 口令换 token
+  │   ├── crypto.py               密码加密（Fernet）
+  │   └── __init__.py
+  │
+  ├── public\                   ★ 前端运行文件（构建产物）
+  │   ├── index.html
+  │   ├── favicon.png
+  │   └── assets\
+  │       ├── index-xxxxx.js
+  │       └── index-xxxxx.css
+  │
+  ├── 源码\                     ★ 前后端源代码
+  │   ├── package.json            前端依赖清单
+  │   ├── vite.config.js          构建配置
+  │   ├── tailwind.config.js     样式配置
+  │   ├── postcss.config.js
+  │   ├── index.html
+  │   ├── 源码说明.txt
+  │   ├── src\                    前端源码
+  │   │   ├── main.jsx            入口
+  │   │   ├── App.jsx             路由
+  │   │   ├── api.js              接口封装
+  │   │   ├── palette.js          随机配色
+  │   │   ├── ui.jsx              通用组件
+  │   │   ├── Login.jsx           登录页
+  │   │   ├── Home.jsx            主页
+  │   │   ├── SignPage.jsx        签到页
+  │   │   ├── Accounts.jsx        账号管理
+  │   │   ├── Courses.jsx         课程管理
+  │   │   ├── Logs.jsx            签到记录
+  │   │   ├── Share.jsx           分享页
+  │   │   └── index.css           全局样式
+  │   └── 后端源码\               后端代码副本（备份用）
+  │
+  ├── data\
+  │   └── app.db                SQLite 数据库
+  │
+  ├── logs\
+  │   ├── web.log               网站日志
+  │   └── tunnel.log            隧道日志
+  │
+  ├── docs\
+  │   └── 后端源码说明.txt      后端实现细节
+  │
+  ├── tools\
+  │   ├── cloudflared.exe       隧道客户端（★ 必须 52.9MB）
+  │   ├── nssm.exe              Windows 服务管理
+  │   ├── SignTray.exe          系统托盘程序
+  │   └── config.yml            隧道配置模板
+  │
+  ├── .env                      配置（口令、密钥、数据库路径）
+  ├── run.py                    启动入口
+  └── requirements.txt          依赖清单
+
+
+================================================================
+第五章  ★ 踩坑记录（最重要）★
+================================================================
+
+这一章记录的是实际开发过程中踩过的坑。
+每一条都是花了大量时间才定位的。
+维护时务必先读这一章，能避免 90% 的重复问题。
+
+
+----------------------------------------------------------------
+坑 1：cloudflared.exe 下载不完整
+----------------------------------------------------------------
+
+现象：
+
+  - 双击 cloudflared.exe --version 弹出：
+        「此应用无法在你的电脑上运行。
+          若要找到适用于你的电脑的版本，请咨询软件发布者。」
+
+  - Windows 服务启动报：
+        错误 193：不是有效的 Win32 应用程序
+    或：
+        错误 5：拒绝访问
+
+  - 手动运行隧道，无任何输出，直接退出
+
+  - 托盘永远显示红色
+
+
+原因：
+
+  cloudflared.exe 从 GitHub 下载，
+  网络慢时 curl 超时中断，只下了一部分。
+
+  文件 PE 头（MZ / PE\0\0）是正确的，
+  所以不会报「文件损坏」，
+  但实际内容不完整，Windows 无法执行。
+
+
+★★★ 验证方法 ★★★
+
+  必须是 52,970,800 字节（约 52.9 MB）
+
+  如果只有 44,810,240 字节（约 42.7 MB），就是残缺的
+
+
+★★★ 修复方法 ★★★
+
+  重新下载，Linux 下建议用：
+
+  curl -L --retry 3 --retry-delay 2 -C - \
+       -o cloudflared.exe \
+       https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe
+
+  -C -   断点续传
+  --retry 3  失败重试
+
+
+教训：
+
+  ★ 打包前必须校验二进制文件的大小或哈希 ★
+  ★ 这一条在新版 cloudflared 发布后数值会变，
+    但原则不变：下完必须验证完整性 ★
+
+
+----------------------------------------------------------------
+坑 2：nssm 服务配置里 %USERPROFILE% 不展开
+----------------------------------------------------------------
+
+现象：
+
+  服务能创建成功，但启动失败
+  日志说找不到 config.yml
+
+
+原因：
+
+  这样写：
+        nssm set Cloudflared AppParameters "tunnel --config \"%USERPROFILE%\.cloudflared\config.yml\" run sign"
+
+  在 cmd 里执行时 %USERPROFILE% 会展开成实际路径，
+  但 nssm 把展开后的字符串存进注册表，
+  这个没问题。
+
+  真正的问题是如果写成：
+        nssm set X AppParameters "tunnel --config \"%USERPROFILE%\config.yml\""
+
+  而 nssm 的某些版本不会帮你展开 %VAR%，
+  而是把字面量 "%USERPROFILE%\config.yml" 存进去。
+
+  服务运行时环境变量也不一定在，
+  导致路径变成字面的 "%USERPROFILE%\config.yml"，找不到文件。
+
+
+★★★ 正确做法 ★★★
+
+  先算好绝对路径存进变量：
+
+        set "CFG=%USERPROFILE%\.cloudflared\config.yml"
+        nssm set Cloudflared AppParameters "tunnel --config \"!CFG!\" run sign"
+
+  注意用 !CFG! 不是 %CFG%（延迟扩展）
+
+
+教训：
+
+  ★ 任何要存进服务配置的路径，必须先展开成绝对路径 ★
+
+
+----------------------------------------------------------------
+坑 3：批处理文件必须是 CRLF 换行
+----------------------------------------------------------------
+
+现象：
+
+  双击 .bat 一闪就关，什么都不执行
+
+
+原因：
+
+  Windows 的 cmd 需要 CRLF（\r\n）换行。
+
+  在 Linux 或 Mac 上编辑的 .bat 文件是 LF（\n），
+  cmd 解析会乱，直接退出。
+
+
+★★★ 修复方法 ★★★
+
+  Linux 下用 Python 转换：
+
+  python3 -c "
+  d=open('x.bat','rb').read().replace(b'\r\n',b'\n').replace(b'\n',b'\r\n')
+  open('x.bat','wb').write(d)
+  "
+
+
+★★★ 验证方法 ★★★
+
+  Python 检查：
+  python3 -c "
+  d=open('x.bat','rb').read()
+  print('CRLF:', b'\r\n' in d)
+  print('孤立LF:', b'\n' in d.replace(b'\r\n',b''))
+  "
+
+  必须：CRLF=True，孤立LF=False
+
+
+教训：
+
+  ★ 所有 .bat / .vbs 文件必须 CRLF ★
+  ★ 打包脚本里加一步自动转换 ★
+
+
+----------------------------------------------------------------
+坑 4：批处理里的中文编码
+----------------------------------------------------------------
+
+现象：
+
+  脚本能跑，但输出全是乱码
+  或者 title 显示乱码
+
+
+原因：
+
+  chcp 65001 只影响「之后」的输出。
+  如果文件本身是 GBK 编码，chcp 65001 反而会乱码。
+
+
+★★★ 正确做法 ★★★
+
+  1. 文件保存为 UTF-8 无 BOM
+  2. 第一行 @echo off
+  3. 第二行 chcp 65001 >nul
+  4. title 建议用英文，避免任何风险
+
+
+教训：
+
+  ★ bat 的 title 和文件名尽量英文 ★
+  ★ 中文只在 echo 输出里用 ★
+
+
+----------------------------------------------------------------
+坑 5：延迟扩展变量 % 和 ! 用错
+----------------------------------------------------------------
+
+现象：
+
+  变量值是空的
+
+
+原因：
+
+  开头 setlocal enabledelayedexpansion 之后，
+  在 for 循环或 if 块内赋值的变量，
+  必须用 !VAR! 引用。
+
+  用 %VAR% 会在解析整个块时就被展开，
+  那时候变量还没赋值，所以是空。
+
+
+★★★ 正确写法 ★★★
+
+  for /f "delims=" %%i in ('where python') do set "PY=%%i"
+  echo !PY!
+
+  ↑ 必须用感叹号
+
+
+教训：
+
+  ★ 有 setlocal enabledelayedexpansion 时，
+    动态变量一律用 !VAR! ★
+
+
+----------------------------------------------------------------
+坑 6：学习通封禁云服务器 IP
+----------------------------------------------------------------
+
+现象：
+
+  服务器端登录学习通时，返回 302 跳转到：
+        https://passport2-api.chaoxing.com/views/error/passport403.html
+
+  或直接返回 403
+
+
+原因：
+
+  阿里云、腾讯云、华为云等机房的 IP 会被学习通风控。
+  家庭宽带、手机流量不会。
+
+
+★★★ 结论 ★★★
+
+  这个项目必须跑在家庭宽带的电脑上。
+  不能用云服务器。
+
+  如果一定要用云服务器，需要：
+    - 住宅代理中转
+    - 或者改用 cookie 导入模式
+      （app/main.py 的 api_bind 里有 cookie 分支）
+
+
+----------------------------------------------------------------
+坑 7：学习通接口路径
+----------------------------------------------------------------
+
+学习通的接口不是公开文档，需要自己摸索。
+以下是实测整理，可能随学习通版本变化。
+
+★★★ 如果某天失效，用手机抓包工具（Reqable / HttpCanary）
+    抓一次真实签到请求，对照着改 app/chaoxing.py ★★★
+
+
+【登录】
+
+  POST https://passport2.chaoxing.com/fanyalogin
+  Content-Type: application/x-www-form-urlencoded
+
+  fid=-1
+  uname=<手机号>
+  password=<AES加密后>
+  refer=https://i.chaoxing.com
+  t=true
+  forbidotherlogin=0
+
+  密码加密算法：
+    算法：AES-128-CBC
+    key ：b"u2oh6Vu^HWe4_AES"
+    iv  ：同 key
+    填充：PKCS7
+    输出：base64
+
+  成功返回 JSON：{"url":"...","status":true}
+  失败返回：{"msg2":"用户名或密码错误","status":false}
+
+
+【用户信息（拿昵称/头像/学号）】
+
+  GET https://sso.chaoxing.com/apis/login/userLogin4Uname.do
+
+  返回 msg 对象：
+    msg.name        → 真实姓名
+    msg.pic         → 头像 URL（可能是 http，要转 https）
+    msg.uname       → 学号
+    msg.schoolname  → 学校名
+    msg.phone       → 手机号
+
+
+【课程列表】
+
+  GET https://mooc1-api.chaoxing.com/mycourse/backclazzdata?rss=1&view=json
+
+  返回 channelList 数组，遍历每个：
+    content = item.content
+    dataList = content.course.data
+    d = dataList[0]
+
+    course_id = d.id
+    class_id  = content.id        ★★★ 注意在 content 上，不在 d 里 ★★★
+    name      = d.name
+    teacher   = d.teacherfactor
+    icon      = d.imageurl
+
+
+【签到活动列表】
+
+  GET https://mobilelearn.chaoxing.com/v2/apis/active/student/activelist
+      ?fid=0&courseId=<课程ID>&classId=<班级ID>&_=<时间戳>
+
+  返回 data.activeList 数组，遍历：
+    active_id = item.id
+    sign_type = int(item.otherId)      ★ 是字符串，要 int 转换 ★
+    name      = item.nameOne
+    status    = item.status            ★ 1 = 进行中 ★
+    startTime = item.startTime         （毫秒时间戳）
+    endTime   = item.endTime           （毫秒时间戳）
+
+  sign_type 取值：
+    0 = 普通签到
+    2 = 二维码签到
+    3 = 手势签到
+    4 = 位置签到
+    5 = 签到码签到
+
+
+【活动详情】
+
+  GET https://mobilelearn.chaoxing.com/v2/apis/active/getPPTActiveInfo
+      ?activeId=<活动ID>
+
+  返回 data 对象，含位置要求、是否需拍照等
+
+
+【签到提交（五种类型共用这一个接口）】
+
+  GET https://mobilelearn.chaoxing.com/pptSign/stuSignajax
+      ?activeId=<活动ID>
+      &uid=<学习通uid>
+      &clientip=
+      &appType=15
+      &fid=0
+      &name=<你的名字>
+      &latitude=-1
+      &longitude=-1
+
+  按类型追加参数：
+
+    普通签到（0）    无追加
+    二维码（2）      enc=<二维码里的enc参数>
+    手势（3）        signCode=<手势>
+    位置（4）        address=<地址>
+                     &latitude=<纬度>
+                     &longitude=<经度>
+                     &ifTiJiao=1
+    签到码（5）      signCode=<码>
+
+  返回 "success" 表示成功
+
+
+----------------------------------------------------------------
+坑 8：首页加载慢（十几秒）
+----------------------------------------------------------------
+
+现象：
+
+  登录后进首页，要等 10 秒以上才显示课程列表，
+  但网络并不慢。
+
+
+原因：
+
+  原来的实现是「双重循环 + 串行请求 + 主动 sleep」：
+
+    for 课程 in 所有课程:          # 8 门
+        for 账号 in 所有账号:       # 4 个
+            新建 httpx 客户端       # 每次都 new + close
+            请求学习通
+            await asyncio.sleep(0.5)   # 主动等待
+            break                   # 查到就停
+
+  8 × 4 = 32 次串行请求，加上 sleep 累计十几秒。
+
+
+修复（三处）：
+
+  1. 客户端复用
+     每个账号只建一个 AsyncClient，全部查完统一 close
+
+  2. 并发查询
+     sem = asyncio.Semaphore(16)
+     results = await asyncio.gather(*[probe(...) for spec in tasks_spec])
+
+  3. 60 秒内存缓存
+     _activities_cache[user] = (time.time(), out)
+     命中缓存直接返回，5 毫秒响应
+     签到/勾选变更时 invalidate_activities_cache()
+
+
+实测：
+
+  旧逻辑 16.0 秒 → 新逻辑 0.5 秒（32 倍）
+
+教训：
+
+  ★ 任何「遍历 × 遍历」的异步请求，先想并发 ★
+  ★ 频繁访问的聚合接口，加短 TTL 缓存 ★
+
+
+----------------------------------------------------------------
+坑 9：共有课程勾选串号
+----------------------------------------------------------------
+
+现象：
+
+  在账号 A 下面勾选一门课，账号 B 的同一门课也被勾上了，
+  或者反过来，明明勾了却在另一个账号下看不到。
+
+
+原因：
+
+  早期实现无差别全员生效：
+
+    for acc in db.list_accounts():
+        db.toggle_course(str(acc["uid"]), class_id, sel)
+
+  但用户预期是「共有课才联动」。
+
+
+修复：
+
+  按 owner_count 判断：
+
+    owners = db.class_owners().get(class_id, [])
+    if len(owners) >= 2 and sync_shared:
+        for o in owners:  db.toggle_course(o, class_id, sel)
+    elif uid:
+        db.toggle_course(uid, class_id, sel)
+
+  即：共有课联动所有人，独有课只改自己。
+
+教训：
+
+  ★ 「联动」要有明确边界，不能无脑全员生效 ★
+
+
+================================================================
+第六章  数据库结构
+================================================================
+
+文件：data\app.db（SQLite 3）
+首次启动时自动建表
+
+★ 备份方法：直接复制这个文件 ★
+
+
+【xxt_account】学习通账号
+
+  id              INTEGER  主键
+  uid             TEXT     学习通用户ID（唯一）
+  mobile          TEXT     手机号
+  name            TEXT     真实姓名
+  avatar          TEXT     头像URL
+  password_enc    TEXT     密码（Fernet加密）
+  cookies         TEXT     登录态cookie
+  current_face_id TEXT     人脸照片ID（未实现）
+  student_code    TEXT     学号
+  school_name     TEXT     学校名
+  status          INTEGER  1=正常 0=失效
+  created_at      INTEGER  Unix时间戳
+  updated_at      INTEGER
+
+
+【course】课程
+
+  id            INTEGER  主键
+  owner_uid     TEXT     属于哪个账号
+  course_id     INTEGER  学习通课程ID
+  class_id      INTEGER  学习通班级ID
+  name          TEXT     课程名
+  teacher       TEXT     老师
+  icon          TEXT     封面图URL
+  is_selected   INTEGER  1=勾选监控中
+  synced_at     INTEGER
+
+  唯一约束：(owner_uid, course_id, class_id)
+
+
+【location】常用位置
+
+  id, name, latitude, longitude, created_at
+
+
+【sign_record】签到记录
+
+  id, uid, active_id, course_id, class_id,
+  sign_type, success, message, source, source_note, created_at
+
+
+【share】分享链接
+
+  id, token, owner_uid, uids(JSON数组),
+  note, expires_at, used_count, disabled, created_at
+
+
+【action_log】操作日志
+
+  id, who, action, detail, ip, created_at
+
+
+================================================================
+第七章  后端 API
+================================================================
+
+
+统一响应格式：
+
+  {
+    "code": 0,          // 0=成功，1=失败
+    "message": "ok",
+    "data": {...}       // 具体数据，失败时为 null
+  }
+
+鉴权方式：
+
+  Authorization: Bearer <token>
+
+  token 由口令登录换取，有效期 30 天（可配）
+  token 是 HMAC 签名的 JSON，类似 JWT
+
+
+【认证】
+
+  POST /api/auth/login
+    请求：{"username": "昵称", "password": "口令"}
+    响应：{"code":0, "data":{"token":"...", "user":{"uid":0,"name":"昵称"}}}
+
+  POST /api/auth/register
+    口令模式下等同 login
+
+
+【学习通账号】
+
+  GET /api/xxt/accounts
+    响应：{"data":[{"user":{...}, "token":"..."}]}
+    ★ 注意：每个账号包在 {user, token} 里 ★
+
+  POST /api/xxt/bind
+    方式 A：{"mobile":"手机号", "password":"学习通密码", "name":"备注名"}
+    方式 B：{"cookie":"完整cookie字符串", "name":"备注名"}
+    响应：{"data":{"user":{...}}}
+
+  POST /api/xxt/refresh
+    重新拉取所有账号的昵称头像，修复历史数据
+    响应：{"data":{"fixed": N}}
+
+  DELETE /api/xxt/accounts/{uid}
+    解绑
+
+
+【课程】
+
+  GET /api/courses?uid=<可选>
+    uid 为空：所有账号课程合并（按 class_id 去重）
+    uid 指定：只返回该账号的课程
+
+    响应：[{course_id, class_id, name, teacher, icon,
+           is_selected, owner_count}]
+
+    ★ owner_count = 有几个账号拥有这门课 ★
+      前端据此显示「共有 N」标签并排序
+
+  POST /api/courses/sync
+    请求：{"force": true}    // force=true 清空旧数据重新拉
+    响应：{"data":{"updated": N, "errors": [...]}}
+
+    ★ 新同步的课程默认 is_selected=0（不勾选）★
+      由用户手动选择要监控哪些课
+
+  PUT /api/courses/selection
+    请求：{"class_id": 123, "is_selected": true,
+           "uid": "<可选>", "sync_shared": true}
+
+    ★ 共有课程联动规则 ★
+      若该 class_id 有 ≥2 个账号拥有 → 同步勾选所有拥有它的账号
+      若只有 1 个账号拥有 → 只改该账号
+      sync_shared=false 可强制只改 uid 指定的账号
+
+    响应：{"data":{"affected": N}, "message":"已勾选（同步 N 个账号）"}
+
+
+【签到】
+
+  GET /api/sign/activities?refresh=<0|1>
+    ★ 按「被勾选的课程」聚合，不是按「谁有这门课」★
+      只要任一账号勾选了某门课，它就会出现在首页，
+      即使其他账号没有这门课（签到时再给失败提示）
+
+    ★ 没有签到活动的课程也会返回（activities 为空数组）★
+      前端显示「暂无签到」标记，让用户确认自己勾上了
+
+    带 60 秒缓存；refresh=1 强制刷新
+
+    响应：按课程聚合的数组
+    [
+      {
+        "course_id": 123,
+        "class_id": 456,
+        "course_name": "高等数学",
+        "course_teacher": "张三",
+        "course_icon": "https://...",
+        "has_more": false,
+        "activities": [
+          {
+            "active_id": 789,
+            "activity_name": "签到",
+            "sign_type": 5,
+            "if_photo": 0,
+            "if_refresh_ewm": 0,
+            "start_time": 1700000000,   // 秒
+            "end_time": 1700007200,     // 秒
+            "status": 1,
+            "record_source_name": ""
+          }
+        ]
+      }
+    ]
+
+  POST /api/sign/preview
+    请求：{"activity_id": 789, "target_uid": "123456789"}
+    响应：活动详细要求（位置、是否需拍照等）
+
+  POST /api/sign/check
+    请求：{"activity_id": 789, "user_ids": ["123456789", "..."]}
+    响应：{"data":{"items":[{"user_id":"...","signed":false,"message":""}]}}
+
+  POST /api/sign/execute
+    请求：
+    {
+      "activity_id": 789,
+      "target_uid": "123456789",
+      "sign_type": 5,
+      "course_id": 123,
+      "class_id": 456,
+      "if_refresh_ewm": 0,
+      "special_params": {
+        "sign_code": "1234"           // 按类型不同
+      }
+    }
+
+    special_params 按类型：
+      手势/签到码： {"sign_code": "1234"}
+      位置：       {"latitude":"30.1", "longitude":"120.2", "description":"..."}
+      二维码：     {"enc": "...", "c": "..."}
+
+    响应：{"data":{"success":true, "already_signed":false, "message":"签到成功"}}
+
+
+【其他】
+
+  GET  /api/locations                  常用位置列表
+  POST /api/locations                  添加位置
+  GET  /api/logs                       签到记录 + 操作日志
+  POST /api/share/account/create       生成分享链接
+
+
+================================================================
+第八章  课程与「共有」机制
+================================================================
+
+
+【为什么需要这个】
+
+  一个寝室多个人，各自的学习通账号课程不完全一样。
+
+  典型场景：
+    邓文丁 有「Java 程序设计」
+    陈永诚 没有「Java 程序设计」
+    但两人都有「多媒体技术」
+
+  如果按「谁有这门课」来显示首页，
+  Java 就可能漏掉（取决于用哪个账号去查）。
+
+
+【当前设计：按勾选聚合】
+
+  ★ 首页显示的是「被勾选的课程」，不是「谁有这门课」★
+
+  逻辑（app/main.py 的 api_activities）：
+
+    1. 遍历所有账号，收集它们「已勾选」的课程
+    2. 按 (course_id, class_id) 去重
+    3. 每门课挑一个「拥有它的账号」去查签到活动
+    4. 合并结果返回首页
+
+  效果：
+    只要有人勾了 Java，首页就会显示 Java，
+    即使去查活动的那个账号有 Java，其他账号没有，
+    签到时再对没有的账号给出失败提示。
+
+  ★ 没有活动的课程也显示（activities=[]）★
+    避免用户以为「没显示 = 没勾上」。
+    前端在课程卡片上标「暂无签到」。
+
+
+【共有课程是什么】
+
+  class_id 被 2 个及以上账号拥有 → 共有课程
+
+  统计方式（app/db.py 的 class_owner_counts）：
+
+    SELECT class_id, COUNT(DISTINCT owner_uid)
+    FROM course GROUP BY class_id
+
+  前端拿到的是每门课的 owner_count 字段。
+
+
+【共有课程的联动勾选】
+
+  ★ 勾选一门共有课程，会自动勾选所有拥有它的账号 ★
+
+  为什么这样设计：
+    避免用户切到每个账号去重复勾选同一门课。
+
+  实现见 api_course_selection：
+
+    owners = db.class_owners().get(class_id, [])
+
+    if len(owners) >= 2 and sync_shared:
+        for o in owners:
+            db.toggle_course(o, class_id, sel)
+    elif uid:
+        db.toggle_course(uid, class_id, sel)
+
+  例外：
+    传 sync_shared=false 可以只改指定账号，
+    用于特殊场景。
+
+
+【新课程默认不勾选】
+
+  save_courses 里：
+
+    sel = old.get(key, 0)    ← 0 = 未勾选
+
+  原因：
+    同步下来几十门课，全部自动勾选会让首页爆炸，
+    且查询活动时要遍历全部课程，慢。
+
+  用户需要手动挑出真正要监控的课。
+
+
+【签到时的课程校验】
+
+  首页按勾选聚合，可能出现「账号 A 没有这门课但活动显示了」的情况。
+
+  所以签到前会校验（api_sign_execute）：
+
+    owns = any(c["class_id"] == class_id for c in db.list_courses(uid))
+    if not owns:
+        return {"success": False,
+                "message": "XXX 没有这门课程，签到失败"}
+
+  这是给用户的正常提示，不是 bug。
+
+
+================================================================
+第九章  前端
+================================================================
+
+
+技术栈：
+  React 18
+  Vite 5
+  Tailwind CSS 3
+  原生 fetch（没用 axios）
+
+
+路由（hash 模式）：
+  #/                  主页（课程列表）
+  #/accounts          学习通账号管理
+  #/courses           课程勾选
+  #/logs              签到记录
+  #/share/<token>     分享落地页（免登录）
+
+  签到详情页不走路由，用内存状态（App.jsx 的 signCtx）
+
+
+文件职责：
+
+  main.jsx       入口，调用 applyRandomPalette() 随机换背景色
+  App.jsx        顶层路由管理
+  api.js         后端接口封装 + token 管理
+  palette.js     8 套随机配色方案
+  ui.jsx         通用组件（Card/Button/Input/Toast/Sheet/图标）
+  Login.jsx      登录页
+  Home.jsx       主页：账号选择 + 课程卡片 + 可折叠活动列表
+  SignPage.jsx   签到详情页（全屏操作区）
+  Accounts.jsx   账号绑定/解绑/刷新
+  Courses.jsx    课程列表 + 勾选 + 重拉
+  Logs.jsx       签到记录
+  Share.jsx      分享落地页
+
+  index.css      全局样式，玻璃拟态效果（.glass / .btn-primary 等）
+
+
+★★★ 改 UI 后必须重新构建 ★★★
+
+  cd 流年漫渡\源码
+  npm install --registry=https://registry.npmjs.org
+  npm run build
+
+  构建产物会自动输出到 ..\public\
+  然后重启网站服务：
+        sc stop SignWeb
+        sc start SignWeb
+
+
+★ 注意：vite 的 emptyOutDir: true 会清空 public 目录
+  favicon.png 会被删掉，构建后要手动补回去 ★
+
+
+================================================================
+第十章  部署与运维
+================================================================
+
+
+【安装】
+
+  右键 安装.bat → 管理员运行
+
+  脚本会做：
+    1. 清理旧服务和进程，释放 5000 端口
+    2. 查找 Python 路径
+    3. 生成 .env（如果不存在）
+    4. 安装 Python 依赖
+    5. 复制 config.yml 到 .cloudflared
+    6. 用 nssm 注册两个 Windows 服务
+    7. 启动服务
+    8. 启动托盘
+    9. 设置开机自启（托盘）
+
+
+【两个 Windows 服务】
+
+  SignWeb        签到网站
+                 执行：<python> <项目路径>\run.py
+                 工作目录：项目路径
+
+  Cloudflared    隧道
+                 执行：<项目路径>\tools\cloudflared.exe
+                       tunnel --config <配置路径> run sign
+                 工作目录：<项目路径>\tools
+
+
+【常用命令】
+
+  sc query SignWeb              查状态
+  sc query Cloudflared
+  sc qc Cloudflared             查配置
+  net start SignWeb             启动（会打印错误码）
+  sc stop SignWeb               停止
+  sc delete SignWeb             删除
+
+
+【日志】
+
+  logs\web.log      网站输出（uvicorn 默认输出到控制台，
+                    服务模式下可能为空，这是正常的）
+
+  logs\tunnel.log   隧道输出
+
+
+【卸载】
+
+  右键 卸载.bat → 管理员运行
+
+  会停止、删除服务，结束进程，取消开机自启。
+  不会删 data\ 和 .cloudflared\。
+
+
+================================================================
+第十一章  排查流程
+================================================================
+
+★★★ 照这个顺序来，不要一上来就重装 ★★★
+
+
+  ┌─────────────────────────────────────────────┐
+  │ STEP 1  看托盘颜色                          │
+  │                                              │
+  │   绿色 → 服务在跑，问题在别处               │
+  │   黄色/红色 → 继续 STEP 2                    │
+  └──────────────────┬──────────────────────────┘
+                     ▼
+  ┌─────────────────────────────────────────────┐
+  │ STEP 2  查服务状态                          │
+  │                                              │
+  │   sc query SignWeb                          │
+  │   sc query Cloudflared                      │
+  │                                              │
+  │   有一个是 STOPPED → 继续 STEP 3            │
+  └──────────────────┬──────────────────────────┘
+                     ▼
+  ┌─────────────────────────────────────────────┐
+  │ STEP 3  手动启动看错误码                    │
+  │                                              │
+  │   net start SignWeb                         │
+  │   net start Cloudflared                     │
+  │                                              │
+  │   错误 193 / 5 → 查 cloudflared 文件完整性  │
+  │   错误 1067   → 程序启动即崩溃，看日志      │
+  │   错误 1053   → 超时，看程序是否卡住        │
+  └──────────────────┬──────────────────────────┘
+                     ▼
+  ┌─────────────────────────────────────────────┐
+  │ STEP 4  前台手动跑                          │
+  │                                              │
+  │   网站：                                     │
+  │     cd /d <项目路径>                         │
+  │     python run.py                            │
+  │     ↑ 能看到完整报错                        │
+  │                                              │
+  │   隧道：                                     │
+  │     cd /d <项目路径>\tools                   │
+  │     cloudflared.exe --version                │
+  │     ↑ 能输出版本号 = 文件完好               │
+  │                                              │
+  │     cloudflared.exe tunnel --config          │
+  │       "%USERPROFILE%\.cloudflared\config.yml"│
+  │       run sign                               │
+  │     ↑ 能看到连接日志或报错                  │
+  └──────────────────┬──────────────────────────┘
+                     ▼
+  ┌─────────────────────────────────────────────┐
+  │ STEP 5  对照第五章踩坑记录                  │
+  └─────────────────────────────────────────────┘
+
+
+【常见错误码对照】
+
+  193        不是有效的 Win32 程序
+             → cloudflared.exe 文件不完整
+
+  5          拒绝访问
+             → 没用管理员权限，或文件问题
+
+  1067       进程意外终止
+             → 程序启动就崩了，前台跑看报错
+
+  1053       服务没有及时响应
+             → 程序卡住，可能缺依赖
+
+  1060       服务不存在
+             → 还没安装
+
+  2186       服务没有响应控制功能
+             → 进程起来了但没正常接管
+
+
+================================================================
+第十二章  换电脑 / 迁移
+================================================================
+
+
+【要带走的】
+
+  1. <项目路径>\data\              整个目录
+  2. C:\Users\<用户名>\.cloudflared\  整个目录
+
+
+【新电脑上】
+
+  1. 装 Python 3.11+（勾 Add to PATH）
+  2. 把项目文件夹放回去
+  3. 把 .cloudflared 放回 C:\Users\<新用户名>\
+  4. ★ 改 config.yml 里的路径 ★
+       credentials-file 里的用户名要改成新的
+  5. 改 tools\config.yml（模板也要同步改）
+  6. 右键 安装.bat → 管理员运行
+
+
+【只换电脑不换域名】
+
+  Cloudflare 那边不用动，隧道 ID 不变，
+  只要证书和配置路径对就行。
+
+
+================================================================
+第十三章  隧道彻底失效时怎么重建
+================================================================
+
+
+【判断是否真的失效】
+
+  手动跑：
+        cloudflared.exe tunnel run sign
+
+  如果报：
+        failed to fetch resource
+        no such tunnel
+        tunnel not found
+
+  说明隧道在 Cloudflare 那边没了，需要重建。
+
+
+【重建流程】
+
+  1. 重新授权（如果证书丢了）
+        cd /d <项目路径>\tools
+        cloudflared.exe tunnel login
+        浏览器登录 Cloudflare → 选域名 → Authorize
+
+  2. 创建新隧道
+        cloudflared.exe tunnel create sign
+        ★ 记下新的隧道 ID ★
+
+  3. 绑定域名
+        cloudflared.exe tunnel route dns sign 你的域名
+
+     如果报 record already exists：
+        先去 Cloudflare DNS 页面删掉同名记录
+
+  4. 改配置文件
+        编辑 C:\Users\<用户名>\.cloudflared\config.yml
+        把 tunnel 和 credentials-file 改成新的
+
+        同时改 <项目路径>\tools\config.yml
+
+  5. 重启隧道服务
+        sc stop Cloudflared
+        sc start Cloudflared
+
+
+================================================================
+第十四章  性能参考
+================================================================
+
+  签到网站（FastAPI + Uvicorn）  内存 60-100 MB
+  cloudflared 隧道                内存 30-60 MB
+  SignTray 托盘                   内存 15-25 MB
+
+  合计约 100-180 MB
+  空闲时 CPU 接近 0%
+
+  对普通电脑基本无感。
+
+
+================================================================
+第十五章  安全说明
+================================================================
+
+
+  1. 进站口令
+
+     存在 .env 的 SHARED_PASSPHRASE。
+     默认值是 changeme，★ 必须改成你自己的 ★
+
+     这个口令是唯一的访问控制。
+     网址如果被外人知道，别人能进来看你的账号。
+
+
+  2. 学习通密码
+
+     用 Fernet 对称加密存在数据库。
+     密钥来自 .env 的 SECRET_KEY。
+
+     ★★★ SECRET_KEY 绝对不要改，也不要丢 ★★★
+     改了或丢了，数据库里所有密码都解不开，
+     只能让所有人重新绑定。
+
+
+  3. Cookie
+
+     数据库里存了每个人的学习通 cookie，
+     相当于登录态。
+     ★ 不要把 data\app.db 发给别人 ★
+
+
+  4. 法律与协议
+
+     这个工具本质是「代替他人签到」，
+     违反学习通用户协议。
+     有账号被封的风险。
+     仅供学习交流，自行承担使用后果。
+
+
+================================================================
+第十六章  给接手的人 / AI 的话
+================================================================
+
+
+如果你是 AI，被用户要求维护这个项目，请注意：
+
+
+【必须先读的】
+
+  1. 第五章 踩坑记录 —— 10 条，每条都花了大量时间定位
+  2. 第十章 排查流程 —— 照顺序来，别乱试
+
+
+【最容易重复踩的坑】
+
+  ★ 坑 1：cloudflared.exe 完整性
+    每次下载/更新这个文件都要检查大小
+
+  ★ 坑 3：.bat 文件必须 CRLF
+    任何在 Linux/Mac 上编辑过的 bat 都要转换
+
+
+【改代码的原则】
+
+  1. 先确认问题在哪一环，再动手
+  2. 优先小改，不要重构
+  3. 改完跑一遍验证清单
+
+
+【验证清单】
+
+  检查项                命令/操作                      期望
+  ────────────────────────────────────────────────────────
+  Python 可用           python --version               3.11+
+  cloudflared 完整      tools\cloudflared.exe --version  输出版本号
+  网站服务              sc query SignWeb               RUNNING
+  隧道服务              sc query Cloudflared           RUNNING
+  本机访问              http://127.0.0.1:5000          登录页
+  公网访问              https://你的域名                登录页
+  前端资源              public\assets\ 有 js 和 css    与 index.html 一致
+
+
+【不要做的事】
+
+  ✗ 改 .env 的 SECRET_KEY
+  ✗ 把项目跑在云服务器上
+  ✗ 用 QQ 邮箱注册 Cloudflare
+  ✗ 用网页控制台创建 Tunnel（要绑卡）
+  ✗ 外发 data\app.db
+  ✗ 删除 .cloudflared 目录
+
+
+================================================================
+第十七章  文档索引
+================================================================
+
+  文档                      给谁看        内容
+  ──────────────────────────────────────────────────────
+  从零开始搭建教程.txt       小白         从买域名开始
+  使用说明.txt              普通用户      怎么用
+  维护手册.txt              技术维护      本文件
+  文档目录.txt              所有人        导航
+  源码\源码说明.txt         改UI的人      前端构建
+  docs\后端源码说明.txt     改后端的人    实现细节
+
+
+================================================================

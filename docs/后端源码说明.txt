@@ -1,0 +1,139 @@
+================================================================
+              后端源码说明（Python / FastAPI）
+================================================================
+
+源码位置：源码\后端源码\
+运行位置：流年漫渡\app\（安装时不需要复制，直接改这里也行）
+
+注意：源码\后端源码\ 是副本，仅供阅读和备份。
+     实际运行的是 流年漫渡\app\
+     如果改了代码，要同步到 流年漫渡\app\ 才生效。
+
+
+================================================================
+技术栈
+================================================================
+
+  Python 3.11+
+  FastAPI       Web 框架
+  Uvicorn       ASGI 服务器
+  httpx         异步 HTTP 客户端（调学习通）
+  SQLite        数据库（标准库自带）
+  cryptography  密码加密（Fernet）
+  pycryptodome  学习通登录的 AES 加密
+
+
+================================================================
+文件说明
+================================================================
+
+  run.py           启动入口
+                   读 .env → 初始化数据库 → 启动 uvicorn
+
+  app/main.py      所有 API 路由（约 30 个接口）
+
+  app/chaoxing.py  学习通接口封装，最核心的文件
+                   登录、拿课程、拿活动、执行签到 全在这里
+
+  app/db.py        SQLite 数据层
+                   建表、增删改查
+
+  app/auth.py      口令换 token（HMAC 签名，类似 JWT）
+
+  app/crypto.py    学习通密码加密（Fernet）
+
+
+================================================================
+关键实现说明
+================================================================
+
+【学习通登录】
+  app/chaoxing.py 的 ChaoxingClient.login()
+
+  密码要先 AES 加密：
+    key = b"u2oh6Vu^HWe4_AES"
+    算法 AES-128-CBC，key 同时当 iv
+    PKCS7 填充，结果 base64
+
+  然后 POST 到：
+    https://passport2.chaoxing.com/fanyalogin
+
+  ★ 注意：云服务器 IP 访问这个接口会被 302 到 passport403.html
+    必须用家庭宽带 IP
+
+
+【学习通活动列表】
+  fetch_activities()
+
+  GET https://mobilelearn.chaoxing.com/v2/apis/active/student/activelist
+  params: fid=0, courseId, classId, _=时间戳
+
+  返回 data.activeList[]
+    otherId 是字符串，要 int() 转换
+    otherId: 0普通 / 2二维码 / 3手势 / 4位置 / 5签到码
+
+
+【签到提交】
+  sign()
+
+  所有类型都用同一个接口：
+  GET https://mobilelearn.chaoxing.com/pptSign/stuSignajax
+
+  参数按 sign_type 不同：
+    0 普通：   latitude=-1, longitude=-1
+    2 二维码： enc=<二维码里的enc>
+    3/5 手势码：signCode=<码>
+    4 位置：   address, latitude, longitude, ifTiJiao=1
+
+  返回 "success" 即成功
+
+
+================================================================
+修改代码后的操作
+================================================================
+
+  1. 改 流年漫渡\app\ 里的文件（不是 源码\后端源码\）
+  2. 重启服务：
+     sc stop SignWeb
+     sc start SignWeb
+
+  3. 快速测试：
+     cd /d D:\流年漫渡
+     python run.py
+     （前台跑，看报错方便）
+
+  ★ 改完一定要两份同步：
+    流年漫渡\app\        （运行用）
+    源码\后端源码\        （备份用）
+
+
+================================================================
+常见错误对照
+================================================================
+
+  ModuleNotFoundError: No module named 'fastapi'
+    → 依赖没装，管理员运行安装.bat
+
+  Address already in use
+    → 端口被占，先 taskkill 掉旧的 python 进程
+
+  FileNotFoundError: '.env'
+    → 缺配置文件，安装.bat 会自动生成
+      或者手动创建，内容见下
+
+  sqlite3.OperationalError: no such table
+    → 数据库没初始化，删掉 data\app.db 重启即可自动建表
+
+
+================================================================
+.env 内容
+================================================================
+
+  SHARED_PASSPHRASE="你的口令"
+  SECRET_KEY=你的随机密钥
+  DB_PATH=data/app.db
+  TOKEN_TTL_SECONDS=2592000
+
+  ★ SECRET_KEY 千万不要改，改了所有学习通密码解不开
+
+================================================================
